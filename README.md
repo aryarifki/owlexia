@@ -1,4 +1,9 @@
-# 🦉 OWLEXIA — Indonesian Legal AI Agent
+# OWLEXIA — Indonesian Legal AI Agent
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Stack-Python-1E293B?style=flat-square&logo=python&logoColor=white" alt="Primary Stack: Python" />
+  <img src="https://img.shields.io/badge/License-MIT-475569?style=flat-square" alt="License: MIT" />
+</p>
 
 [![Status](https://img.shields.io/badge/status-active-success.svg)]()
 [![Domain](https://img.shields.io/badge/domain-owlexia.cugarete.me-blue.svg)](https://owlexia.cugarete.me)
@@ -15,7 +20,18 @@ OWLEXIA memadukan ketajaman analisis yuridis (metode IRAC — *Issue, Rule, Appl
 
 ---
 
-## 🌐 Akses Publik & Antarmuka
+## Table of Contents
+
+- [Akses Publik & Antarmuka](#akses-publik--antarmuka)
+- [Arsitektur Sistem](#arsitektur-sistem)
+- [Fitur Unggulan](#fitur-unggulan)
+- [Struktur Proyek](#struktur-proyek)
+- [Panduan Instalasi & Penggunaan](#panduan-instalasi--penggunaan)
+- [Manajemen Layanan Produksi (Systemd)](#manajemen-layanan-produksi-systemd)
+- [Pengujian (Test Suite)](#pengujian-test-suite)
+- [Lisensi](#lisensi)
+
+## Akses Publik & Antarmuka
 
 - **URL Produksi**: [https://owlexia.cugarete.me](https://owlexia.cugarete.me)
 - **API Health**: `https://owlexia.cugarete.me/api/health`
@@ -24,7 +40,7 @@ OWLEXIA memadukan ketajaman analisis yuridis (metode IRAC — *Issue, Rule, Appl
 
 ---
 
-## 🏛️ Arsitektur Sistem
+## Arsitektur Sistem
 
 ```mermaid
 flowchart TD
@@ -69,7 +85,7 @@ flowchart TD
 
 ---
 
-## ✨ Fitur Unggulan
+## Fitur Unggulan
 
 ### 1. Dualisme Hukum Pidana & Asas *Lex Favor Reo*
 - Mengakomodasi **KUHP Lama (WvS / UU 1/1946)** dan **KUHP Baru (UU No. 1 Tahun 2023)** yang berlaku per 2 Januari 2026.
@@ -103,7 +119,7 @@ flowchart TD
 
 ---
 
-## 📂 Struktur Proyek
+## Struktur Proyek
 
 ```
 /root/legal-ai-agent/
@@ -145,7 +161,7 @@ flowchart TD
 
 ---
 
-## 🛠️ Panduan Instalasi & Penggunaan
+## Panduan Instalasi & Penggunaan
 
 ### 1. Setup Lingkungan Python
 ```bash
@@ -187,7 +203,7 @@ Akses di browser: `http://localhost:8000`
 
 ---
 
-## 🔧 Manajemen Layanan Produksi (Systemd)
+## Manajemen Layanan Produksi (Systemd)
 
 Aplikasi OWLEXIA dikelola sebagai system service di Linux:
 
@@ -220,7 +236,7 @@ WantedBy=multi-user.target
 
 ---
 
-## 🧪 Pengujian (Test Suite)
+## Pengujian (Test Suite)
 
 OWLEXIA dilengkapi 26 unit test otomatis yang mencakup pengujian API, konektivitas database PostgreSQL, logika penalaran IRAC berbasis Gemini LLM & fallback heuristik, klarifikasi proaktif, parser regulasi, dan hot-reloading prompt manager:
 
@@ -236,7 +252,11 @@ cd /root/legal-ai-agent
 
 ---
 
-## 📄 Lisensi
+## Lisensi
 
 MIT License © 2026 [Arya Rifki Pratama](https://github.com/aryarifki).
 Dirancang & dikembangkan sebagai bagian dari ekosistem riset AI Agent.
+
+---
+
+<p align="center">Maintained by <a href="https://github.com/aryarifki">Arya Rifki</a> · <a href="https://avenia.my.id">avenia.my.id</a></p>
