@@ -81,6 +81,22 @@ def get_kilo_model() -> str:
 def get_llm_timeout() -> float:
     load_env_file()
     try:
-        return float(os.getenv("REASONER_TIMEOUT", "45"))
+        return float(os.getenv("REASONER_TIMEOUT", "150"))
     except ValueError:
-        return 45.0
+        return 150.0
+
+
+def get_megaseek_timeout() -> float:
+    load_env_file()
+    try:
+        return float(os.getenv("MEGASEEK_TIMEOUT", os.getenv("REASONER_TIMEOUT", "150")))
+    except ValueError:
+        return 150.0
+
+
+def get_kilo_timeout() -> float:
+    load_env_file()
+    try:
+        return float(os.getenv("KILO_TIMEOUT", os.getenv("REASONER_TIMEOUT", "60")))
+    except ValueError:
+        return 60.0

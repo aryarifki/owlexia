@@ -30,6 +30,8 @@ from engine.config import (
     get_kilo_base_url,
     get_kilo_model,
     get_llm_timeout,
+    get_megaseek_timeout,
+    get_kilo_timeout,
 )
 
 logger = logging.getLogger("owlexia.reasoner")
@@ -86,7 +88,14 @@ class LegalReasoner:
         self.megaseek_model = megaseek_model or model or get_megaseek_model()
         self.kilo_base_url = kilo_base_url or get_kilo_base_url()
         self.kilo_model = kilo_model or get_kilo_model()
-        self.timeout = float(timeout) if timeout is not None else get_llm_timeout()
+        if timeout is not None:
+            self.timeout = float(timeout)
+            self.megaseek_timeout = self.timeout
+            self.kilo_timeout = self.timeout
+        else:
+            self.timeout = get_llm_timeout()
+            self.megaseek_timeout = get_megaseek_timeout()
+            self.kilo_timeout = get_kilo_timeout()
 
         # In pytest automated test suites, default to deterministic heuristic mode
         # unless explicitly instructed to hit live LLM APIs
@@ -211,6 +220,7 @@ SKEMA JSON OUTPUT:
                 "model": self.megaseek_model,
                 "api_key": self.megaseek_api_key,
                 "user_agent": "curl/8.5.0",
+                "timeout": self.megaseek_timeout,
             }
         if provider == "kilo":
             return {
@@ -218,6 +228,7 @@ SKEMA JSON OUTPUT:
                 "model": self.kilo_model,
                 "api_key": "",
                 "user_agent": "owlexia/1.0",
+                "timeout": self.kilo_timeout,
             }
         raise ValueError(f"Unknown LLM provider: {provider}")
 
@@ -232,7 +243,7 @@ SKEMA JSON OUTPUT:
             headers["Authorization"] = f"Bearer {cfg['api_key']}"
 
         if httpx is not None:
-            with httpx.Client(timeout=self.timeout) as client:
+            with httpx.Client(timeout=cfg["timeout"]) as client:
                 resp = client.post(cfg["url"], json=payload, headers=headers)
             if resp.status_code != 200:
                 raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
@@ -243,7 +254,7 @@ SKEMA JSON OUTPUT:
             data=json.dumps(payload).encode("utf-8"),
             headers=headers,
         )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+        with urllib.request.urlopen(req, timeout=cfg["timeout"]) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     def _analyze_with_provider(
@@ -259,8 +270,10 @@ SKEMA JSON OUTPUT:
             "model": cfg["model"],
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.2,
-            "max_tokens": 3500,
+            "max_tokens": 3000,
         }
+        if provider == "megaseek":
+            payload["reasoning_effort"] = "low"
         started = time.time()
         data = self._call_provider(provider, payload)
         elapsed = time.time() - started
