@@ -270,7 +270,7 @@ SKEMA JSON OUTPUT:
             "model": cfg["model"],
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.2,
-            "max_tokens": 3000,
+            "max_tokens": 5000 if provider == "megaseek" else 3000,
         }
         if provider == "megaseek":
             payload["reasoning_effort"] = "low"
@@ -281,10 +281,9 @@ SKEMA JSON OUTPUT:
         choices = data.get("choices") or []
         message = choices[0].get("message", {}) if choices else {}
         out_text = message.get("content") or ""
-        if not out_text.strip():
-            raise RuntimeError("empty LLM content")
-
         usage_raw = data.get("usage") or {}
+        if not out_text.strip():
+            raise RuntimeError(f"empty LLM content (usage={usage_raw})")
         usage = {
             "prompt_tokens": int(usage_raw.get("prompt_tokens") or 0),
             "completion_tokens": int(usage_raw.get("completion_tokens") or 0),
