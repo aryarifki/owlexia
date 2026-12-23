@@ -77,3 +77,5 @@ class LegalAssessment(BaseModel):
     mitigating_factors: List[str] = Field(default_factory=list)   # Hal meringankan
     procedural_steps: List[str] = Field(default_factory=list)     # Alur prosedural (misal penetapan tersangka)
     legal_disclaimer: str
+    reasoning_mode: str = "heuristic"
+    token_usage: Optional[Dict[str, Any]] = None

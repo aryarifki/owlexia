@@ -52,3 +52,35 @@ def get_database_url() -> str:
         "DATABASE_URL",
         "postgresql://owlexia:owlexia_pass@localhost:5432/owlexia_db"
     )
+
+def get_megaseek_api_key() -> str:
+    load_env_file()
+    return os.getenv("MEGASEEK_API_KEY", "")
+
+
+def get_megaseek_base_url() -> str:
+    load_env_file()
+    return os.getenv("MEGASEEK_BASE_URL", "https://api.megaseek.dev/v1")
+
+
+def get_megaseek_model() -> str:
+    load_env_file()
+    return os.getenv("MEGASEEK_MODEL", "deepseek-v4.1-flash")
+
+
+def get_kilo_base_url() -> str:
+    load_env_file()
+    return os.getenv("KILO_BASE_URL", "https://api.kilo.ai/api/gateway")
+
+
+def get_kilo_model() -> str:
+    load_env_file()
+    return os.getenv("KILO_MODEL", "kilo-auto/free")
+
+
+def get_llm_timeout() -> float:
+    load_env_file()
+    try:
+        return float(os.getenv("REASONER_TIMEOUT", "45"))
+    except ValueError:
+        return 45.0

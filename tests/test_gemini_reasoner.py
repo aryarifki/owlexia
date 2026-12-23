@@ -1,8 +1,7 @@
-"""Tests for Gemini LLM Integration and IRAC Legal Reasoning."""
+"""Tests for three-layer LLM failover: MegaSeek -> Kilo Gateway -> heuristic."""
 import pytest
 from engine.models import LegalArticle, FactCompleteness, LegalHierarchyLevel, RegulationStatus
 from engine.reasoner import LegalReasoner
-from engine.config import get_gemini_api_key, get_gemini_model
 
 
 @pytest.fixture
@@ -19,35 +18,76 @@ def sample_article():
     )
 
 
-def test_gemini_fallback_on_invalid_key(sample_article):
-    """Ensure LegalReasoner gracefully falls back to heuristic reasoning if API key is invalid."""
-    reasoner = LegalReasoner(mode="llm", api_key="INVALID_TEST_KEY", model="gemini-3.5-flash")
-    completeness = FactCompleteness(score=1.0)
+LLM_JSON = (
+    '{"case_summary":"Ringkas","issue":"Isu","application_analysis":"Analisis",'
+    '"conclusion":"Kesimpulan","aggravating_factors":[],"mitigating_factors":[],'
+    '"procedural_steps":[]}'
+)
 
-    # Query matching family murder
+
+def _fake_ok(provider, payload):
+    return {
+        "choices": [{"message": {"content": LLM_JSON}}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    }
+
+
+def test_uses_megaseek_first(sample_article, monkeypatch):
+    reasoner = LegalReasoner(mode="llm", megaseek_api_key="k", megaseek_base_url="http://x", timeout=1)
+    calls = []
+
+    def fake_call(provider, payload):
+        calls.append(provider)
+        return _fake_ok(provider, payload)
+
+    monkeypatch.setattr(reasoner, "_call_provider", fake_call)
+    a = reasoner.analyze("hukum", [sample_article], FactCompleteness(score=1.0), force_mode="llm")
+    assert a.reasoning_mode == "megaseek"
+    assert calls == ["megaseek"]
+    assert a.token_usage == {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+
+
+def test_fallback_to_kilo_when_megaseek_fails(sample_article, monkeypatch):
+    reasoner = LegalReasoner(mode="llm", megaseek_api_key="k", megaseek_base_url="http://x", timeout=1)
+    calls = []
+
+    def fake_call(provider, payload):
+        calls.append(provider)
+        if provider == "megaseek":
+            raise RuntimeError("HTTP 429 rate limited")
+        return _fake_ok(provider, payload)
+
+    monkeypatch.setattr(reasoner, "_call_provider", fake_call)
+    a = reasoner.analyze("hukum", [sample_article], FactCompleteness(score=1.0), force_mode="llm")
+    assert a.reasoning_mode == "kilo"
+    assert calls == ["megaseek", "kilo"]
+
+
+def test_fallback_to_heuristic_when_both_llm_fail(sample_article, monkeypatch):
+    reasoner = LegalReasoner(mode="llm", megaseek_api_key="k", megaseek_base_url="http://x", timeout=1)
+
+    def fake_call(provider, payload):
+        raise TimeoutError("timeout")
+
+    monkeypatch.setattr(reasoner, "_call_provider", fake_call)
     query = "apakah seseorang yang membunuh satu keluarga bisa didakwakan seumur hidup?"
-    assessment = reasoner.analyze(query, [sample_article], completeness, force_mode="llm")
-
-    # Should fall back cleanly without raising exception
-    assert assessment is not None
-    assert "SEUMUR HIDUP" in assessment.conclusion.upper()
-    assert len(assessment.applicable_rules) > 0
+    a = reasoner.analyze(query, [sample_article], FactCompleteness(score=1.0), force_mode="llm")
+    assert a.reasoning_mode == "heuristic"
+    assert "SEUMUR HIDUP" in a.conclusion.upper()
+    assert a.token_usage["total_tokens"] == 0
 
 
-def test_gemini_live_reasoning_if_configured(sample_article):
-    """Test live Gemini reasoning if valid API key is present."""
-    api_key = get_gemini_api_key()
-    if not api_key:
-        pytest.skip("No GEMINI_API_KEY configured for live test")
+def test_heuristic_mode_skips_llm(sample_article, monkeypatch):
+    reasoner = LegalReasoner(mode="heuristic", timeout=1)
 
-    reasoner = LegalReasoner(mode="llm", api_key=api_key, model=get_gemini_model())
-    completeness = FactCompleteness(score=1.0)
+    def fake_call(provider, payload):
+        raise AssertionError("LLM should not be called in heuristic mode")
 
-    query = "Bagaimana ancaman hukuman bagi pelaku pembunuhan berencana?"
-    assessment = reasoner.analyze(query, [sample_article], completeness, force_mode="llm")
+    monkeypatch.setattr(reasoner, "_call_provider", fake_call)
+    a = reasoner.analyze("hukum", [sample_article], FactCompleteness(score=1.0), force_mode="heuristic")
+    assert a.reasoning_mode == "heuristic"
 
-    assert assessment is not None
-    assert assessment.issue != ""
-    assert assessment.application_analysis != ""
-    assert assessment.conclusion != ""
-    assert isinstance(assessment.aggravating_factors, list)
+
+def test_extract_json_handles_code_fence():
+    from engine.reasoner import _extract_json_object
+    assert _extract_json_object('```json\n{"a": 1}\n```') == {"a": 1}

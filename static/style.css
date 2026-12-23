@@ -614,6 +614,13 @@ h1, h2, h3, h4, h5, h6 {
   margin-top: 0.45rem;
 }
 
+.privacy-note {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.66rem;
+  opacity: 0.9;
+}
+
 /* Legal Drawer (Context Inspector) */
 .legal-drawer {
   background-color: var(--md-sys-color-surface-container-low);

@@ -155,6 +155,8 @@ def process_legal_query(req: QueryRequest):
             }
             for a in resp.retrieved_articles
         ]
+        reasoning_mode = resp.assessment.reasoning_mode if resp.assessment else None
+        token_usage = resp.assessment.token_usage if resp.assessment else None
         return {
             "is_clarification_mode": resp.is_clarification_mode,
             "message": resp.message,
@@ -164,7 +166,9 @@ def process_legal_query(req: QueryRequest):
             "assessment": resp.assessment.model_dump() if resp.assessment else None,
             "retrieved_articles": [a.model_dump() for a in resp.retrieved_articles],
             "citations": citations,
-            "retrieval_method": "hybrid_bm25_fts_pgvector_hnsw"
+            "retrieval_method": "hybrid_bm25_fts_pgvector_hnsw",
+            "reasoning_mode": reasoning_mode,
+            "token_usage": token_usage,
         }
     except Exception as e:
         import traceback

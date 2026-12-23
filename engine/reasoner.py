@@ -1,12 +1,17 @@
 """IRAC Legal Reasoning Engine (Issue, Rule, Application, Conclusion).
 
-Menganalisis kasus hukum secara mendalam dengan standar argumentasi yuridis Indonesia:
-- LLM Mode: Google Gemini (gemini-3.5-flash) dengan struktur output JSON IRAC
-- Heuristic Mode: Template penalaran berpresisi tinggi untuk landmark cases (KUHP, KUHAP, Putusan MK)
-- Graceful Failover: Otomatis beralih ke analisis heuristik jika API limit/offline
+Tiga lapis penalaran hukum:
+- Lapis 1 (megaseek): MegaSeek OpenAI-compatible API, model deepseek-v4.1-flash
+- Lapis 2 (kilo): Kilo Gateway anonim (tanpa login), model kilo-auto/free
+- Lapis 3 (heuristic): template penalaran berpresisi tinggi untuk landmark cases (bersitasi)
+
+Failover otomatis: megaseek -> kilo -> heuristic. Kegagalan/timeout/429 dari LLM
+tidak pernah menghasilkan HTTP 500; mode yang dipakai dicatat di assessment
+(`reasoning_mode`) dan log.
 """
 import os
 import json
+import time
 import logging
 import urllib.request
 from typing import List, Dict, Any, Optional
@@ -17,9 +22,44 @@ except ImportError:
     httpx = None
 
 from engine.models import LegalArticle, LegalAssessment, FactCompleteness
-from engine.config import get_gemini_api_key, get_gemini_model, get_reasoner_mode
+from engine.config import (
+    get_reasoner_mode,
+    get_megaseek_api_key,
+    get_megaseek_base_url,
+    get_megaseek_model,
+    get_kilo_base_url,
+    get_kilo_model,
+    get_llm_timeout,
+)
 
 logger = logging.getLogger("owlexia.reasoner")
+
+
+def _empty_usage() -> Dict[str, int]:
+    return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+
+def _extract_json_object(text: str) -> Dict[str, Any]:
+    """Parses a JSON object from LLM output, tolerating markdown code fences."""
+    cleaned = (text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else cleaned
+        if cleaned.rstrip().endswith("```"):
+            cleaned = cleaned.rstrip()[:-3]
+    cleaned = cleaned.strip()
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        parsed = json.loads(cleaned[start : end + 1])
+        if isinstance(parsed, dict):
+            return parsed
+    raise ValueError("LLM output is not a valid JSON object")
 
 
 class LegalReasoner:
@@ -29,15 +69,28 @@ class LegalReasoner:
         self,
         mode: Optional[str] = None,
         api_key: Optional[str] = None,
-        model: Optional[str] = None
+        model: Optional[str] = None,
+        megaseek_api_key: Optional[str] = None,
+        megaseek_base_url: Optional[str] = None,
+        megaseek_model: Optional[str] = None,
+        kilo_base_url: Optional[str] = None,
+        kilo_model: Optional[str] = None,
+        timeout: Optional[float] = None,
     ):
-        self.mode = mode or get_reasoner_mode()
-        self.api_key = api_key or get_gemini_api_key()
-        self.model = model or get_gemini_model()
+        self.mode = (mode or get_reasoner_mode()).lower()
+        # Backward-compatible: `api_key`/`model` map to lapis 1 (MegaSeek)
+        self.megaseek_api_key = megaseek_api_key if megaseek_api_key is not None else (
+            api_key if api_key is not None else get_megaseek_api_key()
+        )
+        self.megaseek_base_url = megaseek_base_url or get_megaseek_base_url()
+        self.megaseek_model = megaseek_model or model or get_megaseek_model()
+        self.kilo_base_url = kilo_base_url or get_kilo_base_url()
+        self.kilo_model = kilo_model or get_kilo_model()
+        self.timeout = float(timeout) if timeout is not None else get_llm_timeout()
 
         # In pytest automated test suites, default to deterministic heuristic mode
-        # unless specifically instructed to hit live Gemini API
-        if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("TEST_USE_LIVE_GEMINI") != "1":
+        # unless explicitly instructed to hit live LLM APIs
+        if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("TEST_USE_LIVE_LLM") != "1" and os.getenv("TEST_USE_LIVE_GEMINI") != "1":
             self.mode = "heuristic"
 
     def analyze(
@@ -52,32 +105,52 @@ class LegalReasoner:
         context = context or {}
         elements = {**completeness.identified_elements, **context}
 
-        # 1. Try Gemini LLM Reasoning if mode is 'llm' or 'hybrid'
-        if effective_mode in ["llm", "hybrid"] and self.api_key:
+        # Determine layer chain
+        if effective_mode == "heuristic":
+            layers: List[str] = []
+        elif effective_mode == "kilo":
+            layers = ["kilo"]
+        elif effective_mode == "megaseek":
+            layers = ["megaseek"]
+        else:  # "llm", "hybrid", "auto"
+            layers = ["megaseek", "kilo"]
+
+        for layer in layers:
             try:
-                assessment = self._analyze_with_gemini(
+                if layer == "megaseek" and not self.megaseek_api_key:
+                    logger.warning("LLM layer megaseek dilewati: MEGASEEK_API_KEY belum dikonfigurasi")
+                    continue
+                assessment = self._analyze_with_provider(
+                    provider=layer,
                     query=query,
                     articles=retrieved_articles,
-                    elements=elements
+                    elements=elements,
                 )
-                if assessment:
-                    return assessment
+                logger.info(
+                    "reasoning_mode=%s model=%s tokens=%s",
+                    assessment.reasoning_mode,
+                    self.megaseek_model if layer == "megaseek" else self.kilo_model,
+                    assessment.token_usage,
+                )
+                return assessment
             except Exception as e:
                 logger.warning(
-                    f"Gemini LLM reasoning encountered error: {e}. "
-                    "Falling back to heuristic reasoning."
+                    "LLM layer %s gagal (%s: %s); mencoba lapis berikutnya",
+                    layer, type(e).__name__, str(e)[:200],
                 )
 
-        # 2. Heuristic Rule-Based Reasoning Engine (Fallback & Landmark cases)
-        return self._analyze_heuristic(query, retrieved_articles, elements)
+        assessment = self._analyze_heuristic(query, retrieved_articles, elements)
+        assessment.reasoning_mode = "heuristic"
+        assessment.token_usage = _empty_usage()
+        logger.info("reasoning_mode=heuristic tokens=%s", assessment.token_usage)
+        return assessment
 
-    def _analyze_with_gemini(
+    def _build_prompt(
         self,
         query: str,
         articles: List[LegalArticle],
         elements: Dict[str, Any]
-    ) -> Optional[LegalAssessment]:
-        """Calls Google Gemini API with JSON output mode adhering to IRAC schema."""
+    ) -> str:
         from engine.prompt_manager import PromptManager
 
         try:
@@ -85,7 +158,6 @@ class LegalReasoner:
         except Exception:
             sys_prompt = "Anda adalah OWLEXIA, sistem intelijen hukum positif Republik Indonesia."
 
-        # Format retrieved articles
         articles_text = []
         for idx, a in enumerate(articles[:5], 1):
             exp = f"\n   *Penjelasan*: {a.explanation}" if a.explanation else ""
@@ -101,7 +173,7 @@ class LegalReasoner:
             context_bullets = [f"- {k}: {v}" for k, v in elements.items()]
             context_section = "\n\n**Fakta Teridentifikasi & Jawaban Klarifikasi:**\n" + "\n".join(context_bullets)
 
-        prompt = f"""{sys_prompt}
+        return f"""{sys_prompt}
 
 ==================================================
 TUGAS ANALISIS YURIDIS (IRAC FRAMEWORK):
@@ -132,65 +204,87 @@ SKEMA JSON OUTPUT:
 }}
 """
 
-        candidate_models = [self.model]
-        for fallback_m in ["gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-flash-latest"]:
-            if fallback_m not in candidate_models:
-                candidate_models.append(fallback_m)
-
-        payload = {
-            "contents": [
-                {
-                    "parts": [{"text": prompt}]
-                }
-            ],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "temperature": 0.2
+    def _provider_config(self, provider: str) -> Dict[str, str]:
+        if provider == "megaseek":
+            return {
+                "url": f"{self.megaseek_base_url.rstrip('/')}/chat/completions",
+                "model": self.megaseek_model,
+                "api_key": self.megaseek_api_key,
+                "user_agent": "curl/8.5.0",
             }
+        if provider == "kilo":
+            return {
+                "url": f"{self.kilo_base_url.rstrip('/')}/chat/completions",
+                "model": self.kilo_model,
+                "api_key": "",
+                "user_agent": "owlexia/1.0",
+            }
+        raise ValueError(f"Unknown LLM provider: {provider}")
+
+    def _call_provider(self, provider: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        cfg = self._provider_config(provider)
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": cfg["user_agent"],
         }
+        if cfg["api_key"]:
+            headers["Authorization"] = f"Bearer {cfg['api_key']}"
 
-        json_bytes = json.dumps(payload).encode("utf-8")
-        out_text = ""
-        last_error = None
+        if httpx is not None:
+            with httpx.Client(timeout=self.timeout) as client:
+                resp = client.post(cfg["url"], json=payload, headers=headers)
+            if resp.status_code != 200:
+                raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+            return resp.json()
 
-        for model_name in candidate_models:
-            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
-            try:
-                if httpx is not None:
-                    with httpx.Client(timeout=30.0) as client:
-                        resp = client.post(
-                            endpoint,
-                            content=json_bytes,
-                            headers={"Content-Type": "application/json"}
-                        )
-                        if resp.status_code == 200:
-                            data = resp.json()
-                            out_text = data["candidates"][0]["content"]["parts"][0]["text"]
-                            logger.info(f"Gemini reasoning succeeded using model '{model_name}'.")
-                            break
-                        else:
-                            last_error = f"Model {model_name} returned status {resp.status_code}: {resp.text[:150]}"
-                            logger.warning(f"Gemini model failover: {last_error}")
-                else:
-                    req = urllib.request.Request(
-                        endpoint,
-                        data=json_bytes,
-                        headers={"Content-Type": "application/json"}
-                    )
-                    with urllib.request.urlopen(req, timeout=30) as resp:
-                        data = json.loads(resp.read().decode("utf-8"))
-                        out_text = data["candidates"][0]["content"]["parts"][0]["text"]
-                        logger.info(f"Gemini reasoning succeeded using model '{model_name}'.")
-                        break
-            except Exception as e:
-                last_error = str(e)
-                logger.warning(f"Gemini model {model_name} request failed: {e}")
+        req = urllib.request.Request(
+            cfg["url"],
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
-        if not out_text:
-            raise RuntimeError(f"All Gemini models exhausted. Last error: {last_error}")
+    def _analyze_with_provider(
+        self,
+        provider: str,
+        query: str,
+        articles: List[LegalArticle],
+        elements: Dict[str, Any],
+    ) -> LegalAssessment:
+        cfg = self._provider_config(provider)
+        prompt = self._build_prompt(query, articles, elements)
+        payload = {
+            "model": cfg["model"],
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.2,
+            "max_tokens": 3500,
+        }
+        started = time.time()
+        data = self._call_provider(provider, payload)
+        elapsed = time.time() - started
 
-        parsed = json.loads(out_text.strip())
+        choices = data.get("choices") or []
+        message = choices[0].get("message", {}) if choices else {}
+        out_text = message.get("content") or ""
+        if not out_text.strip():
+            raise RuntimeError("empty LLM content")
 
+        usage_raw = data.get("usage") or {}
+        usage = {
+            "prompt_tokens": int(usage_raw.get("prompt_tokens") or 0),
+            "completion_tokens": int(usage_raw.get("completion_tokens") or 0),
+            "total_tokens": int(usage_raw.get("total_tokens") or 0),
+        }
+        if usage["total_tokens"] == 0:
+            usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
+
+        parsed = _extract_json_object(out_text)
+        logger.info(
+            "provider=%s model=%s elapsed=%.2fs usage=%s",
+            provider, cfg["model"], elapsed, usage,
+        )
         return LegalAssessment(
             case_summary=parsed.get("case_summary", f"Analisis hukum: {query}"),
             issue=parsed.get("issue", f"Isu hukum terkait: {query}"),
@@ -203,7 +297,9 @@ SKEMA JSON OUTPUT:
             legal_disclaimer=(
                 "Kajian ini disusun oleh OWLEXIA AI Engine berdasarkan regulasi positif Republik Indonesia. "
                 "Penerapan sanksi dan vonis definitif sepenuhnya bergantung pada fakta persidangan dan keyakinan hakim."
-            )
+            ),
+            reasoning_mode=provider,
+            token_usage=usage,
         )
 
     def _analyze_heuristic(
