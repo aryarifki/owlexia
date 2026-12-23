@@ -132,7 +132,7 @@ def _apply_regulation(cur, doc: Dict[str, Any], drive_url: str | None) -> int:
             "metadata": Json(meta),
         },
     )
-    reg_id = str(cur.fetchone()[0])
+    reg_id = str(cur.fetchone()["id"])
 
     articles = doc.get("articles") or []
     for art in articles:
