@@ -273,6 +273,47 @@ class OwlexiaDatabase:
             logger.error(f"Error loading articles as models: {e}")
         return articles
 
+    def _court_row_to_model(self, r: Dict[str, Any]) -> LegalArticle:
+        meta = self._parse_metadata(r.get("metadata"))
+        drive_url = r.get("pdf_path") or meta.get("drive_url")
+        nomor = str(r.get("nomor_putusan") or "")
+        lembaga = str(r.get("lembaga_peradilan") or "MK")
+        amar = r.get("amar_putusan") or r.get("kaidah_hukum") or ""
+        kaidah = r.get("kaidah_hukum") or ""
+        return LegalArticle(
+            id=str(r.get("id")),
+            regulation_name=f"Putusan {lembaga} No. {nomor}",
+            regulation_number=nomor,
+            regulation_year=int(r.get("tahun") or 0),
+            hierarchy_level=LegalHierarchyLevel.PUTUSAN_MK,
+            status=RegulationStatus.BERLAKU,
+            article_number=f"Amar Putusan {lembaga} No. {nomor}",
+            content=amar,
+            explanation=kaidah if kaidah and kaidah != amar else None,
+            notes=r.get("dampak_hukum"),
+            source_url=r.get("sumber_url") or meta.get("source_url"),
+            document_url=drive_url,
+        )
+
+    def get_all_court_decisions_as_models(self) -> List[LegalArticle]:
+        """Memuat putusan (MK) sebagai LegalArticle agar bisa dirujuk di sitasi."""
+        sql = """
+        SELECT id, nomor_putusan, lembaga_peradilan, tahun, amar_putusan,
+               kaidah_hukum, dampak_hukum, pdf_path, sumber_url, metadata
+        FROM court_decisions
+        ORDER BY tahun DESC, nomor_putusan;
+        """
+        decisions: List[LegalArticle] = []
+        try:
+            with self.get_connection() as conn:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute(sql)
+                    for r in cur.fetchall():
+                        decisions.append(self._court_row_to_model(dict(r)))
+        except Exception as e:
+            logger.error(f"Error loading court decisions as models: {e}")
+        return decisions
+
     def search_articles_fts(self, query_str: str, limit: int = 5) -> List[Dict[str, Any]]:
         """Performs full-text search with ranking and trigram similarity across all regulations."""
         tokens = [re.sub(r"[^\w]", "", w.lower()) for w in query_str.split()]
@@ -369,14 +410,28 @@ class OwlexiaDatabase:
     def _vector_literal(vec: List[float]) -> str:
         return "[" + ",".join(f"{float(x):.7f}" for x in vec) + "]"
 
-    def search_articles_semantic(self, query_embedding: List[float], limit: int = 5) -> List[Dict[str, Any]]:
+    def search_articles_semantic(
+        self,
+        query_embedding: List[float],
+        limit: int = 5,
+        nomor: Optional[str] = None,
+        tahun: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
         """Cari pasal dengan pgvector HNSW cosine (bukan TF-IDF).
 
         `SET LOCAL enable_seqscan = off` memastikan planner memakai index
         HNSW `idx_legal_articles_embedding_hnsw` secara konsisten.
+        Filter opsional nomor+tahun membatasi pencarian ke dokumen target
+        (dipakai boost/filter nomor+tahun+jenis sebelum semantik).
         """
         vec = self._vector_literal(query_embedding)
-        sql = """
+        filter_sql = ""
+        params: Dict[str, Any] = {"vec": vec, "limit": limit}
+        if nomor is not None and tahun is not None:
+            filter_sql = " AND r.nomor = %(nomor)s AND r.tahun = %(tahun)s\n        "
+            params["nomor"] = str(nomor)
+            params["tahun"] = int(tahun)
+        sql = f"""
         SELECT
             a.id, a.article_number, a.chapter, a.part, a.content, a.explanation,
             a.status AS article_status,
@@ -386,7 +441,7 @@ class OwlexiaDatabase:
             1 - (a.embedding <=> %(vec)s::vector) AS similarity
         FROM legal_articles a
         JOIN regulations r ON a.regulation_id = r.id
-        WHERE a.embedding IS NOT NULL
+        WHERE a.embedding IS NOT NULL{filter_sql}
         ORDER BY a.embedding <=> %(vec)s::vector
         LIMIT %(limit)s;
         """
@@ -395,22 +450,32 @@ class OwlexiaDatabase:
             with self.get_connection() as conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
                     cur.execute("SET LOCAL enable_seqscan = off;")
-                    cur.execute(sql, {"vec": vec, "limit": limit})
+                    cur.execute(sql, params)
                     results = [dict(r) for r in cur.fetchall()]
         except Exception as e:
             logger.error(f"Semantic HNSW search error: {e}")
         return results
 
-    def search_court_decisions_semantic(self, query_embedding: List[float], limit: int = 3) -> List[Dict[str, Any]]:
+    def search_court_decisions_semantic(
+        self,
+        query_embedding: List[float],
+        limit: int = 3,
+        nomor_putusan: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         """Cari putusan (MK) dengan pgvector HNSW cosine."""
         vec = self._vector_literal(query_embedding)
-        sql = """
+        filter_sql = ""
+        params: Dict[str, Any] = {"vec": vec, "limit": limit}
+        if nomor_putusan:
+            filter_sql = " AND nomor_putusan = %(nomor)s"
+            params["nomor"] = str(nomor_putusan)
+        sql = f"""
         SELECT
             id, nomor_putusan, lembaga_peradilan, tahun, amar_putusan,
             kaidah_hukum, dampak_hukum, pdf_path, sumber_url, metadata,
             1 - (embedding <=> %(vec)s::vector) AS similarity
         FROM court_decisions
-        WHERE embedding IS NOT NULL
+        WHERE embedding IS NOT NULL{filter_sql}
         ORDER BY embedding <=> %(vec)s::vector
         LIMIT %(limit)s;
         """
@@ -419,7 +484,7 @@ class OwlexiaDatabase:
             with self.get_connection() as conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
                     cur.execute("SET LOCAL enable_seqscan = off;")
-                    cur.execute(sql, {"vec": vec, "limit": limit})
+                    cur.execute(sql, params)
                     results = [dict(r) for r in cur.fetchall()]
         except Exception as e:
             logger.error(f"Semantic court decision search error: {e}")
