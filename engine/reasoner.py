@@ -160,58 +160,26 @@ class LegalReasoner:
         articles: List[LegalArticle],
         elements: Dict[str, Any]
     ) -> str:
-        from engine.prompt_manager import PromptManager
-
-        try:
-            sys_prompt = PromptManager.get_instance().get_system_prompt()
-        except Exception:
-            sys_prompt = "Anda adalah OWLEXIA, sistem intelijen hukum positif Republik Indonesia."
-
+        """Prompt ringkas: hemat token & latensi, skema JSON tetap lengkap."""
         articles_text = []
-        for idx, a in enumerate(articles[:5], 1):
-            exp = f"\n   *Penjelasan*: {a.explanation}" if a.explanation else ""
-            chap = f" ({a.chapter})" if a.chapter else ""
+        for idx, a in enumerate(articles[:4], 1):
+            content = (a.content or "").strip().replace("\n", " ")
+            if len(content) > 900:
+                content = content[:900] + " ..."
             articles_text.append(
-                f"{idx}. **{a.regulation_name} - Pasal {a.article_number}**{chap}:\n"
-                f"   \"{a.content}\"{exp}"
+                f"{idx}. {a.regulation_name} No. {a.regulation_number}/{a.regulation_year} "
+                f"Pasal {a.article_number}: {content}"
             )
-        norma_section = "\n\n".join(articles_text) if articles_text else "Tidak ada pasal spesifik yang ditemukan di basis data."
-
+        norma_section = "\n".join(articles_text) if articles_text else "Tidak ada pasal spesifik di basis data."
         context_section = ""
         if elements:
-            context_bullets = [f"- {k}: {v}" for k, v in elements.items()]
-            context_section = "\n\n**Fakta Teridentifikasi & Jawaban Klarifikasi:**\n" + "\n".join(context_bullets)
-
-        return f"""{sys_prompt}
-
-==================================================
-TUGAS ANALISIS YURIDIS (IRAC FRAMEWORK):
-==================================================
-
-KASUS / PERTANYAAN PENGGUNA:
-"{query}"
-{context_section}
-
-RUJUKAN NORMA / PASAL TERKAIT DARI BASIS DATA HUKUM:
+            context_section = "\nFakta: " + "; ".join(f"{k}={v}" for k, v in elements.items())
+        return f"""Asisten hukum positif Indonesia (OWLEXIA). Jawab HANYA JSON valid tanpa markdown.
+Pertanyaan: {query}{context_section}
+Rujukan norma:
 {norma_section}
-
-PETUNJUK ANALISIS:
-1. Bedah permasalahan hukum menggunakan metode IRAC (Issue, Rule, Application, Conclusion).
-2. Lakukan subsumpsi fakta kasus ke unsur-unsur objektif (actus reus) & subjektif (mens rea) dari norma hukum di atas.
-3. Kaji klausul pemberatan sanksi, faktor peringanan, atau alur prosedural penegakan hukum bila relevan.
-4. Hasilkan respon HANYA dalam format JSON valid sesuai skema di bawah.
-
-SKEMA JSON OUTPUT:
-{{
-  "case_summary": "Ringkasan perkara dan fakta hukum utama dalam 1-2 kalimat.",
-  "issue": "Rumusan isu hukum utama secara presisi.",
-  "application_analysis": "Analisis yuridis mendalam (format Markdown terstruktur dengan poin-poin). Bahas pemenuhan unsur pasal, doktrin hukum, asas hukum, dan relevansi alat bukti.",
-  "conclusion": "Kesimpulan hukum tegas mengenai potensi sanksi pidana, kedudukan hukum, status hukum, atau hak-hak para pihak.",
-  "aggravating_factors": ["Faktor-faktor yang memberatkan sanksi hukum (jika ada)"],
-  "mitigating_factors": ["Faktor-faktor yang meringankan sanksi atau alasan pembenar/pemaaf (jika ada)"],
-  "procedural_steps": ["Tahapan prosedural hukum acara, alur implementasi teknis regulasi, atau syarat formil (hanya jika relevan dengan isu yang ditanyakan)"]
-}}
-"""
+Skema JSON:
+{{"case_summary":"ringkas 1 kalimat","issue":"isu hukum","application_analysis":"analisis yuridis ringkas maks 120 kata, sebut pasal/unsur","conclusion":"kesimpulan tegas","aggravating_factors":[],"mitigating_factors":[],"procedural_steps":[]}}"""
 
     def _provider_config(self, provider: str) -> Dict[str, str]:
         if provider == "megaseek":
