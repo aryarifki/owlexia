@@ -13,6 +13,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor, Json
 
 from engine.models import LegalArticle, LegalHierarchyLevel, RegulationStatus
+from slug import regulation_slug
 
 logger = logging.getLogger("owlexia.database")
 
@@ -107,7 +108,7 @@ class OwlexiaDatabase:
             updated_at = NOW()
         RETURNING id;
         """
-        slug = reg_data.get("peraturan_id_slug") or f"{reg_data.get('jenis','uu')}-{reg_data.get('nomor','0')}-{reg_data.get('tahun','2024')}".lower().replace(" ", "-")
+        slug = reg_data.get("peraturan_id_slug") or regulation_slug(reg_data.get("jenis", "uu"), reg_data.get("nomor", "0"), reg_data.get("tahun", "2024"))
         params = {
             "slug": slug,
             "jenis": reg_data.get("jenis", "Undang-Undang"),

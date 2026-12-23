@@ -8,6 +8,7 @@ from typing import List, Dict, Any, Optional
 from engine.models import LegalArticle, LegalHierarchyLevel, RegulationStatus
 from engine.parser import LegalDocumentParser
 from crawler_connector.metadata_enricher import PeraturanMetadataEnricher
+from slug import regulation_slug
 
 
 class LegalDataPipeline:
@@ -79,7 +80,7 @@ class LegalDataPipeline:
         try:
             from engine.database import OwlexiaDatabase
             db = OwlexiaDatabase()
-            slug = f"{meta.get('jenis', 'uu')}-{meta.get('nomor', '0')}-{meta.get('tahun', '2024')}".lower().replace(" ", "-").replace(".", "")
+            slug = regulation_slug(meta.get("jenis", "uu"), meta.get("nomor", "0"), meta.get("tahun", "2024"))
             reg_id = db.upsert_regulation({
                 "peraturan_id_slug": slug,
                 "jenis": meta.get("jenis") or "Undang-Undang",
