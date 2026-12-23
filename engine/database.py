@@ -46,6 +46,18 @@ class OwlexiaDatabase:
         else:
             return LegalHierarchyLevel.UU_PERPPU
 
+    @staticmethod
+    def _parse_metadata(value: Any) -> Dict[str, Any]:
+        if isinstance(value, dict):
+            return value
+        if isinstance(value, str) and value.strip():
+            try:
+                parsed = json.loads(value)
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                return {}
+        return {}
+
     def _row_to_model(self, r: Dict[str, Any]) -> LegalArticle:
         """Converts PostgreSQL database row dictionary to LegalArticle model."""
         reg_status_str = str(r.get("regulation_status") or r.get("article_status") or "BERLAKU").upper()
@@ -53,6 +65,15 @@ class OwlexiaDatabase:
             status = RegulationStatus(reg_status_str)
         except Exception:
             status = RegulationStatus.BERLAKU
+
+        meta = self._parse_metadata(r.get("regulation_metadata"))
+        drive_url = meta.get("drive_url") or r.get("drive_url")
+        source_url = r.get("sumber_url") or meta.get("source_url")
+        similarity = r.get("similarity")
+        try:
+            similarity = float(similarity) if similarity is not None else None
+        except Exception:
+            similarity = None
 
         return LegalArticle(
             id=str(r.get("id")),
@@ -68,6 +89,9 @@ class OwlexiaDatabase:
             explanation=r.get("explanation"),
             effective_date=None,
             notes=None,
+            source_url=source_url,
+            document_url=drive_url,
+            similarity=similarity,
         )
 
     def __init__(self, db_url: Optional[str] = None):
@@ -231,7 +255,9 @@ class OwlexiaDatabase:
             r.nomor,
             r.tahun,
             r.judul as regulation_name,
-            r.status as regulation_status
+            r.status as regulation_status,
+            r.sumber_url,
+            r.metadata as regulation_metadata
         FROM legal_articles a
         JOIN regulations r ON a.regulation_id = r.id
         ORDER BY r.tahun DESC, r.nomor, a.id;
@@ -268,6 +294,8 @@ class OwlexiaDatabase:
             r.tahun,
             r.judul as regulation_name,
             r.status as regulation_status,
+            r.sumber_url,
+            r.metadata as regulation_metadata,
             (
                 COALESCE(ts_rank_cd(a.tsv_content, plainto_tsquery('indonesian', %(query)s)), 0.0) * 3.0 +
                 COALESCE(ts_rank_cd(a.tsv_content, to_tsquery('indonesian', %(or_query)s)), 0.0) * 1.0 +
@@ -307,6 +335,7 @@ class OwlexiaDatabase:
                 a.id, a.article_number, a.chapter, a.part, a.content, a.explanation,
                 a.status as article_status, r.peraturan_id_slug, r.jenis, r.nomor, r.tahun,
                 r.judul as regulation_name, r.status as regulation_status,
+                r.sumber_url, r.metadata as regulation_metadata,
                 ts_rank_cd(a.tsv_content, plainto_tsquery('indonesian', %(query)s)) as rank_score,
                 similarity(a.content, %(query)s) as sim_score
             FROM legal_articles a
@@ -334,6 +363,67 @@ class OwlexiaDatabase:
         """Returns search results as LegalArticle model instances."""
         rows = self.search_articles_fts(query_str, limit=limit)
         return [self._row_to_model(r) for r in rows]
+
+
+    @staticmethod
+    def _vector_literal(vec: List[float]) -> str:
+        return "[" + ",".join(f"{float(x):.7f}" for x in vec) + "]"
+
+    def search_articles_semantic(self, query_embedding: List[float], limit: int = 5) -> List[Dict[str, Any]]:
+        """Cari pasal dengan pgvector HNSW cosine (bukan TF-IDF).
+
+        `SET LOCAL enable_seqscan = off` memastikan planner memakai index
+        HNSW `idx_legal_articles_embedding_hnsw` secara konsisten.
+        """
+        vec = self._vector_literal(query_embedding)
+        sql = """
+        SELECT
+            a.id, a.article_number, a.chapter, a.part, a.content, a.explanation,
+            a.status AS article_status,
+            r.peraturan_id_slug, r.jenis, r.nomor, r.tahun,
+            r.judul AS regulation_name, r.status AS regulation_status,
+            r.sumber_url, r.metadata AS regulation_metadata,
+            1 - (a.embedding <=> %(vec)s::vector) AS similarity
+        FROM legal_articles a
+        JOIN regulations r ON a.regulation_id = r.id
+        WHERE a.embedding IS NOT NULL
+        ORDER BY a.embedding <=> %(vec)s::vector
+        LIMIT %(limit)s;
+        """
+        results: List[Dict[str, Any]] = []
+        try:
+            with self.get_connection() as conn:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute("SET LOCAL enable_seqscan = off;")
+                    cur.execute(sql, {"vec": vec, "limit": limit})
+                    results = [dict(r) for r in cur.fetchall()]
+        except Exception as e:
+            logger.error(f"Semantic HNSW search error: {e}")
+        return results
+
+    def search_court_decisions_semantic(self, query_embedding: List[float], limit: int = 3) -> List[Dict[str, Any]]:
+        """Cari putusan (MK) dengan pgvector HNSW cosine."""
+        vec = self._vector_literal(query_embedding)
+        sql = """
+        SELECT
+            id, nomor_putusan, lembaga_peradilan, tahun, amar_putusan,
+            kaidah_hukum, dampak_hukum, pdf_path, sumber_url, metadata,
+            1 - (embedding <=> %(vec)s::vector) AS similarity
+        FROM court_decisions
+        WHERE embedding IS NOT NULL
+        ORDER BY embedding <=> %(vec)s::vector
+        LIMIT %(limit)s;
+        """
+        results: List[Dict[str, Any]] = []
+        try:
+            with self.get_connection() as conn:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute("SET LOCAL enable_seqscan = off;")
+                    cur.execute(sql, {"vec": vec, "limit": limit})
+                    results = [dict(r) for r in cur.fetchall()]
+        except Exception as e:
+            logger.error(f"Semantic court decision search error: {e}")
+        return results
 
     def get_total_articles_count(self) -> int:
         """Returns total active legal articles in PostgreSQL."""

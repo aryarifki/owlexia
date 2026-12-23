@@ -138,6 +138,20 @@ def process_legal_query(req: QueryRequest):
             force_assessment=req.force_assessment
         )
 
+        citations = [
+            {
+                "regulation": a.regulation_name,
+                "regulation_number": a.regulation_number,
+                "regulation_year": a.regulation_year,
+                "article_number": a.article_number,
+                "content": a.content,
+                "explanation": a.explanation,
+                "source_url": a.source_url,
+                "document_url": a.document_url,
+                "similarity": a.similarity,
+            }
+            for a in resp.retrieved_articles
+        ]
         return {
             "is_clarification_mode": resp.is_clarification_mode,
             "message": resp.message,
@@ -145,12 +159,59 @@ def process_legal_query(req: QueryRequest):
             "missing_elements": resp.completeness.missing_critical_elements,
             "clarification_questions": [q.model_dump() for q in resp.questions],
             "assessment": resp.assessment.model_dump() if resp.assessment else None,
-            "retrieved_articles": [a.model_dump() for a in resp.retrieved_articles]
+            "retrieved_articles": [a.model_dump() for a in resp.retrieved_articles],
+            "citations": citations,
+            "retrieval_method": "hybrid_bm25_fts_pgvector_hnsw"
         }
     except Exception as e:
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Terjadi kesalahan pemrosesan analisis hukum: {str(e)}")
+
+
+@app.get("/api/semantic-search")
+def semantic_search(q: str, limit: int = 5):
+    """Query vektor langsung ke pgvector HNSW (all-MiniLM-L6-v2 ONNX)."""
+    if not q.strip():
+        raise HTTPException(status_code=400, detail="Query cannot be empty")
+    from engine.embedder import embed_query, MODEL_NAME
+
+    qvec = embed_query(q)
+    rows = db.search_articles_semantic(qvec, limit=limit)
+    articles = []
+    for r in rows:
+        meta = db._parse_metadata(r.get("regulation_metadata"))
+        articles.append({
+            "regulation": r.get("regulation_name"),
+            "regulation_number": str(r.get("nomor")),
+            "regulation_year": int(r.get("tahun") or 0),
+            "slug": r.get("peraturan_id_slug"),
+            "article_number": str(r.get("article_number")),
+            "content": r.get("content"),
+            "similarity": float(r.get("similarity") or 0.0),
+            "source_url": r.get("sumber_url"),
+            "document_url": meta.get("drive_url"),
+        })
+    decisions = []
+    for r in db.search_court_decisions_semantic(qvec, limit=min(limit, 3)):
+        meta = db._parse_metadata(r.get("metadata"))
+        decisions.append({
+            "nomor_putusan": r.get("nomor_putusan"),
+            "lembaga": r.get("lembaga_peradilan"),
+            "tahun": r.get("tahun"),
+            "amar_putusan": r.get("amar_putusan"),
+            "kaidah_hukum": r.get("kaidah_hukum"),
+            "similarity": float(r.get("similarity") or 0.0),
+            "source_url": r.get("sumber_url"),
+            "document_url": r.get("pdf_path") or meta.get("drive_url"),
+        })
+    return {
+        "query": q,
+        "retrieval_method": "pgvector_hnsw_cosine",
+        "embedding_model": MODEL_NAME,
+        "articles": articles,
+        "court_decisions": decisions,
+    }
 
 
 @app.post("/api/ingest")

@@ -169,10 +169,41 @@ class LegalRetriever:
                     if key in existing_map:
                         idx = existing_map[key]
                         art, old_score = scored_articles[idx]
+                        if db_art.document_url and not art.document_url:
+                            art = art.model_copy(update={"document_url": db_art.document_url, "source_url": db_art.source_url})
                         scored_articles[idx] = (art, old_score + fts_boost)
                     else:
                         # Article in PostgreSQL but not in in-memory corpus
                         scored_articles.append((db_art, 0.6 + fts_boost))
+            except Exception:
+                pass
+
+            # 5. pgvector HNSW semantic retrieval (embedding all-MiniLM-L6-v2 ONNX)
+            try:
+                from engine.embedder import embed_query
+
+                query_embedding = embed_query(query)
+                sem_rows = self.db.search_articles_semantic(query_embedding, limit=top_k * 2)
+                key_to_idx = {f"{a.regulation_number}_{a.article_number}": idx for idx, (a, s) in enumerate(scored_articles)}
+                for rank_idx, row in enumerate(sem_rows):
+                    sim = max(0.0, min(1.0, float(row.get("similarity") or 0.0)))
+                    db_art = self.db._row_to_model(row)
+                    key = f"{db_art.regulation_number}_{db_art.article_number}"
+                    sem_boost = (0.35 * sim) + max(0.0, 0.08 - rank_idx * 0.02)
+                    if key in key_to_idx:
+                        idx = key_to_idx[key]
+                        art, old_score = scored_articles[idx]
+                        updates = {"similarity": sim}
+                        if db_art.document_url and not art.document_url:
+                            updates["document_url"] = db_art.document_url
+                        if db_art.source_url and not art.source_url:
+                            updates["source_url"] = db_art.source_url
+                        art = art.model_copy(update=updates)
+                        scored_articles[idx] = (art, old_score + sem_boost)
+                    else:
+                        score = 0.20 + (0.65 * sim) + max(0.0, 0.05 - rank_idx * 0.01)
+                        scored_articles.append((db_art, score))
+                        key_to_idx[key] = len(scored_articles) - 1
             except Exception:
                 pass
 

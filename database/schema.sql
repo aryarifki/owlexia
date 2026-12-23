@@ -123,3 +123,25 @@ CREATE TRIGGER trg_update_legal_articles
     BEFORE UPDATE ON legal_articles
     FOR EACH ROW
     EXECUTE FUNCTION update_timestamp_column();
+
+
+-- 6. Manifest push idempoten deb-arya -> Altare (delta per slug + sha256)
+CREATE TABLE IF NOT EXISTS ingested_documents (
+    slug TEXT PRIMARY KEY,
+    doc_type VARCHAR(40) NOT NULL,
+    portal VARCHAR(100) NOT NULL,
+    sha256 CHAR(64) NOT NULL,
+    drive_path TEXT NOT NULL,
+    drive_url TEXT,
+    title TEXT,
+    article_count INTEGER DEFAULT 0,
+    status VARCHAR(30) NOT NULL DEFAULT 'INGESTED',
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Index HNSW pgvector untuk pencarian semantik (cosine)
+CREATE INDEX IF NOT EXISTS idx_legal_articles_embedding_hnsw
+    ON legal_articles USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS idx_court_decisions_embedding_hnsw
+    ON court_decisions USING hnsw (embedding vector_cosine_ops);

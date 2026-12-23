@@ -38,6 +38,9 @@ class LegalArticle(BaseModel):
     explanation: Optional[str] = None  # Penjelasan resmi
     effective_date: Optional[str] = None
     notes: Optional[str] = None    # Catatan peralihan / putusan MK
+    source_url: Optional[str] = None      # URL portal asli (peraturan.go.id / mkri.id)
+    document_url: Optional[str] = None    # Tautan dokumen asli di Google Drive (privat)
+    similarity: Optional[float] = None    # Skor kemiripan cosine (HNSW) bila ada
 
 
 class FactCompleteness(BaseModel):
