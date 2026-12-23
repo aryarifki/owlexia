@@ -1,5 +1,5 @@
 /**
- * ADIL AI - Interactive Web Application Logic
+ * Owlexia - Interactive Web Application Logic
  * Material 3 Expressive & Hallmark Anti-Slop Implementation
  */
 
@@ -17,14 +17,6 @@ const drawerBody = document.getElementById("drawerBody");
 const drawerItemCount = document.getElementById("drawerItemCount");
 const indexedCountLabel = document.getElementById("indexedCountLabel");
 const themeToggleBtn = document.getElementById("themeToggleBtn");
-const openIngestModalBtn = document.getElementById("openIngestModalBtn");
-const closeIngestModalBtn = document.getElementById("closeIngestModalBtn");
-const cancelIngestBtn = document.getElementById("cancelIngestBtn");
-const startIngestBtn = document.getElementById("startIngestBtn");
-const ingestModal = document.getElementById("ingestModal");
-const ingestUrlInput = document.getElementById("ingestUrlInput");
-const ingestProgress = document.getElementById("ingestProgress");
-const ingestResultBanner = document.getElementById("ingestResultBanner");
 
 // Initialization
 document.addEventListener("DOMContentLoaded", () => {
@@ -34,7 +26,7 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 function setupTheme() {
-  const savedTheme = localStorage.getItem("adil_theme") || "light";
+  const savedTheme = localStorage.getItem("owlexia_theme") || "light";
   if (savedTheme === "dark") {
     document.body.classList.remove("theme-light");
     document.body.classList.add("theme-dark");
@@ -47,11 +39,11 @@ function setupEventListeners() {
     if (document.body.classList.contains("theme-dark")) {
       document.body.classList.remove("theme-dark");
       document.body.classList.add("theme-light");
-      localStorage.setItem("adil_theme", "light");
+      localStorage.setItem("owlexia_theme", "light");
     } else {
       document.body.classList.remove("theme-light");
       document.body.classList.add("theme-dark");
-      localStorage.setItem("adil_theme", "dark");
+      localStorage.setItem("owlexia_theme", "dark");
     }
   });
 
@@ -72,31 +64,6 @@ function setupEventListeners() {
     }
   });
 
-  // Quick Scenario Chips
-  document.querySelectorAll(".chip-button[data-query]").forEach(chip => {
-    chip.addEventListener("click", () => {
-      const q = chip.getAttribute("data-query");
-      queryInput.value = q;
-      handleUserQuery(q);
-    });
-  });
-
-  // Ingest Modal Triggers
-  if (openIngestModalBtn) {
-    openIngestModalBtn.addEventListener("click", () => {
-      ingestModal.classList.add("active");
-      ingestResultBanner.style.display = "none";
-      ingestProgress.classList.remove("active");
-    });
-  }
-
-  const closeModal = () => ingestModal.classList.remove("active");
-  if (closeIngestModalBtn) closeIngestModalBtn.addEventListener("click", closeModal);
-  if (cancelIngestBtn) cancelIngestBtn.addEventListener("click", closeModal);
-
-  if (startIngestBtn) {
-    startIngestBtn.addEventListener("click", handleLiveIngest);
-  }
 }
 
 // Fetch total count of indexed legal articles
@@ -156,7 +123,7 @@ async function handleUserQuery(query, context = {}, forceAssessment = false) {
 
   } catch (err) {
     loadingCard.remove();
-    appendErrorMessage("Gagal terhubung ke server Legal AI Agent.");
+    appendErrorMessage("Gagal terhubung ke server Owlexia.");
   } finally {
     isProcessing = false;
     submitBtn.disabled = false;
@@ -380,6 +347,12 @@ function updateLegalDrawer(articles) {
     if (art.status === "DIUJI_MK") badgeClass = "status-badge-diuji";
     if (art.status === "DICABUT_SELURUHNYA") badgeClass = "status-badge-dicabut";
 
+    const driveLink = art.document_url
+      ? `<a class="article-link" href="${art.document_url}" target="_blank" rel="noopener">Buka dokumen asli (Drive)</a>`
+      : '';
+    const sourceLink = art.source_url
+      ? `<a class="article-link" href="${art.source_url}" target="_blank" rel="noopener">Sumber peraturan.go.id</a>`
+      : '';
     card.innerHTML = `
       <div class="article-header">
         <h4 class="article-title">Pasal ${art.article_number}</h4>
@@ -392,56 +365,11 @@ function updateLegalDrawer(articles) {
       <div class="article-content">${art.content}</div>
       ${art.explanation ? `<div class="article-explanation"><strong>Penjelasan:</strong> ${art.explanation}</div>` : ''}
       ${art.notes ? `<div class="article-explanation" style="color:var(--md-sys-color-secondary);"><strong>Catatan Khusus:</strong> ${art.notes}</div>` : ''}
+      ${(driveLink || sourceLink) ? `<div class="article-links">${driveLink}${sourceLink}</div>` : ''}
     `;
 
     drawerBody.appendChild(card);
   });
-}
-
-// Live Ingestion from peraturan.go.id
-async function handleLiveIngest() {
-  const url = ingestUrlInput.value.trim();
-  if (!url) return;
-
-  startIngestBtn.disabled = true;
-  ingestProgress.classList.add("active");
-  ingestResultBanner.style.display = "none";
-
-  try {
-    const res = await fetch("/api/ingest", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ detail_url: url })
-    });
-
-    const data = await res.json();
-    ingestProgress.classList.remove("active");
-
-    if (res.ok && data.success) {
-      ingestResultBanner.style.display = "block";
-      ingestResultBanner.style.backgroundColor = "var(--md-sys-color-success-container)";
-      ingestResultBanner.style.color = "var(--md-sys-color-success)";
-      ingestResultBanner.innerHTML = `
-        <strong>✔ Berhasil Di-ingest!</strong><br>
-        ${data.regulation_name}<br>
-        Diekstrak: <strong>${data.articles_extracted} pasal</strong>
-      `;
-      loadRegulationsCount();
-    } else {
-      ingestResultBanner.style.display = "block";
-      ingestResultBanner.style.backgroundColor = "var(--md-sys-color-error-container)";
-      ingestResultBanner.style.color = "var(--md-sys-color-error)";
-      ingestResultBanner.textContent = data.detail || "Gagal mengunduh atau memproses peraturan.";
-    }
-  } catch (err) {
-    ingestProgress.classList.remove("active");
-    ingestResultBanner.style.display = "block";
-    ingestResultBanner.style.backgroundColor = "var(--md-sys-color-error-container)";
-    ingestResultBanner.style.color = "var(--md-sys-color-error)";
-    ingestResultBanner.textContent = "Koneksi ke endpoint ingestion gagal.";
-  } finally {
-    startIngestBtn.disabled = false;
-  }
 }
 
 function scrollToBottom() {

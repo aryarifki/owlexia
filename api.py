@@ -1,8 +1,11 @@
 """FastAPI Backend Server for Indonesian Legal AI Agent."""
+import hmac
+import os
 from typing import Dict, Any, Optional, List
 from pathlib import Path
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -214,8 +217,22 @@ def semantic_search(q: str, limit: int = 5):
     }
 
 
+def require_ingest_token(
+    x_admin_token: Optional[str] = Header(default=None, alias="X-Admin-Token")
+) -> None:
+    """Lindungi endpoint ingest: fail-closed bila token admin belum diset."""
+    expected = os.getenv("OWLEXIA_INGEST_TOKEN", "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=403,
+            detail="Endpoint ingest dinonaktifkan: OWLEXIA_INGEST_TOKEN belum dikonfigurasi",
+        )
+    if not x_admin_token or not hmac.compare_digest(x_admin_token, expected):
+        raise HTTPException(status_code=401, detail="Kredensial admin tidak valid")
+
+
 @app.post("/api/ingest")
-def ingest_regulation(req: IngestRequest):
+def ingest_regulation(req: IngestRequest, _: None = Depends(require_ingest_token)):
     if not req.detail_url.strip():
         raise HTTPException(status_code=400, detail="URL cannot be empty")
     try:
@@ -233,11 +250,22 @@ def ingest_regulation(req: IngestRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-# Mount compiled React/Vite web application for direct fullstack serving
+# Sajikan aset statis di path /static (sesuai referensi index.html) dan root HTML.
+# Sebelumnya mount "/" membuat /static/style.css dicari di static/static/style.css -> 404.
 web_dist = Path(__file__).resolve().parent / "web" / "dist"
 static_dir = Path(__file__).resolve().parent / "static"
+if static_dir.exists():
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
 if web_dist.exists():
-    app.mount("/", StaticFiles(directory=str(web_dist), html=True), name="web_dist")
-elif static_dir.exists():
-    app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
+    assets_dir = web_dist / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+    INDEX_HTML = web_dist / "index.html"
+else:
+    INDEX_HTML = static_dir / "index.html"
+
+
+@app.get("/", include_in_schema=False)
+def serve_index():
+    return FileResponse(INDEX_HTML)
