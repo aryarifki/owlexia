@@ -91,17 +91,3 @@ def test_heuristic_mode_skips_llm(sample_article, monkeypatch):
 def test_extract_json_handles_code_fence():
     from engine.reasoner import _extract_json_object
     assert _extract_json_object('```json\n{"a": 1}\n```') == {"a": 1}
-
-
-def test_megaseek_retries_once_on_transient_failure(sample_article, monkeypatch):
-    reasoner = LegalReasoner(mode="llm", megaseek_api_key="k", megaseek_base_url="http://x", timeout=1)
-    calls = []
-    def fake_call(provider, payload):
-        calls.append(provider)
-        if len(calls) == 1:
-            raise RuntimeError("empty LLM content")
-        return _fake_ok(provider, payload)
-    monkeypatch.setattr(reasoner, "_call_provider", fake_call)
-    a = reasoner.analyze("hukum", [sample_article], FactCompleteness(score=1.0), force_mode="llm")
-    assert a.reasoning_mode == "megaseek"
-    assert calls == ["megaseek", "megaseek"]

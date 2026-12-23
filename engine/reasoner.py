@@ -41,14 +41,6 @@ def _empty_usage() -> Dict[str, int]:
     return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
 
-def _is_transient_llm_error(exc: Exception) -> bool:
-    """True bila kegagalan MegaSeek layak di-retry (bukan error auth/klien/rate-limit)."""
-    msg = str(exc)
-    if msg.startswith(("HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404", "HTTP 429")):
-        return False
-    return True
-
-
 def _extract_json_object(text: str) -> Dict[str, Any]:
     """Parses a JSON object from LLM output, tolerating markdown code fences."""
     cleaned = (text or "").strip()
@@ -133,36 +125,28 @@ class LegalReasoner:
             layers = ["megaseek", "kilo"]
 
         for layer in layers:
-            if layer == "megaseek" and not self.megaseek_api_key:
-                logger.warning("LLM layer megaseek dilewati: MEGASEEK_API_KEY belum dikonfigurasi")
-                continue
-            max_attempts = 2 if layer == "megaseek" else 1
-            for attempt in range(1, max_attempts + 1):
-                try:
-                    assessment = self._analyze_with_provider(
-                        provider=layer,
-                        query=query,
-                        articles=retrieved_articles,
-                        elements=elements,
-                    )
-                    logger.info(
-                        "reasoning_mode=%s model=%s tokens=%s",
-                        assessment.reasoning_mode,
-                        self.megaseek_model if layer == "megaseek" else self.kilo_model,
-                        assessment.token_usage,
-                    )
-                    return assessment
-                except Exception as e:
-                    err = f"{type(e).__name__}: {str(e)[:200]}"
-                    retry = layer == "megaseek" and attempt < max_attempts and _is_transient_llm_error(e)
-                    if retry:
-                        logger.warning("LLM layer megaseek gagal sementara (%s); retry %d/%d", err, attempt + 1, max_attempts)
-                        continue
-                    logger.warning(
-                        "LLM layer %s gagal (%s); mencoba lapis berikutnya",
-                        layer, err,
-                    )
-                    break
+            try:
+                if layer == "megaseek" and not self.megaseek_api_key:
+                    logger.warning("LLM layer megaseek dilewati: MEGASEEK_API_KEY belum dikonfigurasi")
+                    continue
+                assessment = self._analyze_with_provider(
+                    provider=layer,
+                    query=query,
+                    articles=retrieved_articles,
+                    elements=elements,
+                )
+                logger.info(
+                    "reasoning_mode=%s model=%s tokens=%s",
+                    assessment.reasoning_mode,
+                    self.megaseek_model if layer == "megaseek" else self.kilo_model,
+                    assessment.token_usage,
+                )
+                return assessment
+            except Exception as e:
+                logger.warning(
+                    "LLM layer %s gagal (%s: %s); mencoba lapis berikutnya",
+                    layer, type(e).__name__, str(e)[:200],
+                )
 
         assessment = self._analyze_heuristic(query, retrieved_articles, elements)
         assessment.reasoning_mode = "heuristic"
