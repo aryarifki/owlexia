@@ -964,19 +964,23 @@ h1, h2, h3, h4, h5, h6 {
     height: 100dvh;
   }
   .main-content {
-    grid-template-columns: 1fr;
+    display: flex;
+    flex-direction: column;
     height: auto;
     min-height: 0;
     flex: 1;
     overflow: hidden;
   }
   .consultation-section {
-    height: 100%;
+    flex: 1;
+    height: auto;
     min-height: 0;
     border-right: none;
     min-width: 0;
   }
   .interaction-thread {
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
     padding: 1rem;
     min-width: 0;
